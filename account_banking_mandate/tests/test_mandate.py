@@ -4,7 +4,7 @@
 from datetime import timedelta
 
 from odoo import fields
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import tagged
 
 from odoo.addons.base.tests.common import BaseCommon
@@ -130,6 +130,29 @@ class TestMandate(BaseCommon):
         )
         with self.assertRaises(UserError):
             bank_account.write({"mandate_ids": [(6, 0, mandate.ids)]})
+
+    def test_visibility_other_company(self):
+        """An internal user outside the mandate's company must not read it.
+
+        The read grant comes from ir.access.csv (base.group_user); the
+        restriction domain in mandate_security.xml is what hides a mandate
+        of a company the user does not belong to.
+        """
+        other_user = (
+            self.env["res.users"]
+            .sudo()
+            .create(
+                {
+                    "name": "Company 2 only user",
+                    "login": "mandate_c2_only",
+                    "company_id": self.company_2.id,
+                    "company_ids": [(6, 0, self.company_2.ids)],
+                    "group_ids": [(6, 0, [self.env.ref("base.group_user").id])],
+                }
+            )
+        )
+        with self.assertRaises(AccessError):
+            self.mandate.with_user(other_user).read(["unique_mandate_reference"])
 
     def test_mandate_reference_01(self):
         """
