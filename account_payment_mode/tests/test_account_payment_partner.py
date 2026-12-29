@@ -423,6 +423,74 @@ class TestAccountPaymentPartner(BaseCommon):
         )
         self.assertEqual(refund_invoice.partner_bank_id, invoice.partner_bank_id)
 
+    def test_unreconcile_payment_of_cash_basis_invoice(self):
+        """Removing a payment deletes its cash basis entry instead of failing.
+
+        Odoo passes the default values of all the entries, although the deleted
+        ones are no longer in the recordset to reverse.
+        """
+        transition_account = self.env["account.account"].create(
+            {
+                "name": "Cash basis transition",
+                "code": "CBTRANS",
+                "account_type": "liability_current",
+                "reconcile": True,
+            }
+        )
+        tax_account = transition_account.copy(
+            {"name": "Cash basis tax", "code": "CBTAX"}
+        )
+        outstanding_account = transition_account.copy(
+            {
+                "name": "Outstanding receipts",
+                "code": "CBOUT",
+                "account_type": "asset_current",
+            }
+        )
+        self.company.write(
+            {
+                "tax_exigibility": True,
+                "tax_cash_basis_journal_id": self.journal_model.create(
+                    {"name": "Cash basis", "code": "tCB", "type": "general"}
+                ).id,
+            }
+        )
+        tax_lines = [
+            Command.create({"repartition_type": "base"}),
+            Command.create({"repartition_type": "tax", "account_id": tax_account.id}),
+        ]
+        tax = self.env["account.tax"].create(
+            {
+                "name": "Cash basis 10%",
+                "amount": 10.0,
+                "type_tax_use": "sale",
+                "tax_exigibility": "on_payment",
+                "cash_basis_transition_account_id": transition_account.id,
+                "invoice_repartition_line_ids": tax_lines,
+                "refund_repartition_line_ids": tax_lines,
+            }
+        )
+        invoice = self._create_invoice("out_invoice", self.customer)
+        invoice.invoice_line_ids.tax_ids = tax
+        invoice.action_post()
+        payment_method_line = self.journal_c1.inbound_payment_method_line_ids[:1]
+        payment_method_line.payment_account_id = outstanding_account
+        self.env["account.payment.register"].with_context(
+            active_model="account.move", active_ids=invoice.ids
+        ).create(
+            {
+                "journal_id": self.journal_c1.id,
+                "payment_method_line_id": payment_method_line.id,
+            }
+        )._create_payments()
+        cash_basis_domain = [("tax_cash_basis_origin_move_id", "=", invoice.id)]
+        self.assertEqual(self.move_model.search_count(cash_basis_domain), 1)
+        invoice.line_ids.filtered(
+            lambda line: line.account_type == "asset_receivable"
+        ).remove_move_reconcile()
+        self.assertEqual(invoice.amount_residual, invoice.amount_total)
+        self.assertFalse(self.move_model.search(cash_basis_domain))
+
     def test_partner(self):
         self.customer.write({"customer_payment_mode_id": self.customer_payment_mode.id})
         self.assertEqual(
